@@ -4,7 +4,6 @@ package antigravity
 
 import (
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,9 +25,9 @@ func TestGenerateRandomID_Uniqueness(t *testing.T) {
 
 func TestFallbackCounter_Increments(t *testing.T) {
 	// 验证 fallbackCounter 的原子递增行为确保降级分支不会生成相同 seed
-	before := atomic.LoadUint64(&fallbackCounter)
-	cnt1 := atomic.AddUint64(&fallbackCounter, 1)
-	cnt2 := atomic.AddUint64(&fallbackCounter, 1)
+	before := fallbackCounter.Load()
+	cnt1 := fallbackCounter.Add(1)
+	cnt2 := fallbackCounter.Add(1)
 	require.Equal(t, before+1, cnt1, "第一次递增应为 before+1")
 	require.Equal(t, before+2, cnt2, "第二次递增应为 before+2")
 	require.NotEqual(t, cnt1, cnt2, "连续两次递增的计数器值应不同")
@@ -44,7 +43,7 @@ func TestFallbackCounter_ConcurrentIncrements(t *testing.T) {
 	for i := 0; i < goroutines; i++ {
 		go func(idx int) {
 			defer wg.Done()
-			results[idx] = atomic.AddUint64(&fallbackCounter, 1)
+			results[idx] = fallbackCounter.Add(1)
 		}(i)
 	}
 	wg.Wait()

@@ -32,9 +32,9 @@ type AuditLogService struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	droppedCount uint64
-	writeFailed  uint64
-	writtenCount uint64
+	droppedCount atomic.Uint64
+	writeFailed  atomic.Uint64
+	writtenCount atomic.Uint64
 }
 
 func NewAuditLogService(repo AuditLogRepository, settingService *SettingService) *AuditLogService {
@@ -83,7 +83,7 @@ func (s *AuditLogService) Record(entry *AuditLog) {
 	select {
 	case s.queue <- entry:
 	default:
-		atomic.AddUint64(&s.droppedCount, 1)
+		s.droppedCount.Add(1)
 	}
 }
 
@@ -142,11 +142,11 @@ func (s *AuditLogService) runWriter() {
 		inserted, err := s.repo.BatchInsert(ctx, batch)
 		cancel()
 		if err != nil {
-			atomic.AddUint64(&s.writeFailed, uint64(len(batch)))
+			s.writeFailed.Add(uint64(len(batch)))
 			_, _ = fmt.Fprintf(os.Stderr, "time=%s level=WARN msg=\"audit log flush failed\" err=%v batch=%d\n",
 				time.Now().Format(time.RFC3339Nano), err, len(batch))
 		} else {
-			atomic.AddUint64(&s.writtenCount, uint64(inserted))
+			s.writtenCount.Add(uint64(inserted))
 		}
 		batch = batch[:0]
 	}

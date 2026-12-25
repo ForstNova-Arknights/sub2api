@@ -123,10 +123,10 @@ type BillingCacheService struct {
 	balanceLoadSF      singleflight.Group
 	quotaLoadSF        singleflight.Group
 	// 丢弃日志节流计数器（减少高负载下日志噪音）
-	cacheWriteDropFullCount     uint64
-	cacheWriteDropFullLastLog   int64
-	cacheWriteDropClosedCount   uint64
-	cacheWriteDropClosedLastLog int64
+	cacheWriteDropFullCount     atomic.Uint64
+	cacheWriteDropFullLastLog   atomic.Int64
+	cacheWriteDropClosedCount   atomic.Uint64
+	cacheWriteDropClosedLastLog atomic.Int64
 }
 
 // NewBillingCacheService 创建计费缓存服务
@@ -267,8 +267,8 @@ func cacheWriteKindName(kind cacheWriteKind) string {
 // logCacheWriteDrop 使用节流方式记录丢弃情况，并汇总丢弃数量。
 func (s *BillingCacheService) logCacheWriteDrop(task cacheWriteTask, reason string) {
 	var (
-		countPtr *uint64
-		lastPtr  *int64
+		countPtr *atomic.Uint64
+		lastPtr  *atomic.Int64
 	)
 	switch reason {
 	case "full":
@@ -281,16 +281,16 @@ func (s *BillingCacheService) logCacheWriteDrop(task cacheWriteTask, reason stri
 		return
 	}
 
-	atomic.AddUint64(countPtr, 1)
+	countPtr.Add(1)
 	now := time.Now().UnixNano()
-	last := atomic.LoadInt64(lastPtr)
+	last := lastPtr.Load()
 	if now-last < int64(cacheWriteDropLogInterval) {
 		return
 	}
-	if !atomic.CompareAndSwapInt64(lastPtr, last, now) {
+	if !lastPtr.CompareAndSwap(last, now) {
 		return
 	}
-	dropped := atomic.SwapUint64(countPtr, 0)
+	dropped := countPtr.Swap(0)
 	if dropped == 0 {
 		return
 	}

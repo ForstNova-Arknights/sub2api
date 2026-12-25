@@ -101,10 +101,10 @@ func TestOpsSystemLogSinkFlushBackoffForFallbacks(t *testing.T) {
 // 一条池内连接（远程 PG 上 COPY 取消会让连接协议失步而被销毁），小连接池会被日志
 // 通道长期占满，业务侧最终报 Billing 503。失败后必须退避。
 func TestOpsSystemLogSinkSuppressesRetriesDuringBackoff(t *testing.T) {
-	var calls int64
+	var calls atomic.Int64
 	repo := &opsRepoMock{
 		BatchInsertSystemLogsFn: func(_ context.Context, _ []*OpsInsertSystemLogInput) (int64, error) {
-			atomic.AddInt64(&calls, 1)
+			calls.Add(1)
 			return 0, errors.New("db unavailable")
 		},
 	}
@@ -118,13 +118,13 @@ func TestOpsSystemLogSinkSuppressesRetriesDuringBackoff(t *testing.T) {
 	defer sink.Stop()
 	pumpOpsSystemLogEvents(t, sink)
 
-	if !waitForOpsSystemLogCondition(t, 2*time.Second, func() bool { return atomic.LoadInt64(&calls) >= 1 }) {
+	if !waitForOpsSystemLogCondition(t, 2*time.Second, func() bool { return calls.Load() >= 1 }) {
 		t.Fatalf("first flush never happened")
 	}
 
 	// 退避窗口内不得再打上游：修复前 5ms 的 flushInterval 会在这 300ms 里打出上百次。
 	time.Sleep(300 * time.Millisecond)
-	if got := atomic.LoadInt64(&calls); got != 1 {
+	if got := calls.Load(); got != 1 {
 		t.Fatalf("upstream calls during backoff = %d, want 1", got)
 	}
 
@@ -140,10 +140,10 @@ func TestOpsSystemLogSinkSuppressesRetriesDuringBackoff(t *testing.T) {
 
 // 退避到期后必须自动恢复，不能变成永久停写。
 func TestOpsSystemLogSinkResumesAfterBackoffWindow(t *testing.T) {
-	var calls int64
+	var calls atomic.Int64
 	repo := &opsRepoMock{
 		BatchInsertSystemLogsFn: func(_ context.Context, _ []*OpsInsertSystemLogInput) (int64, error) {
-			atomic.AddInt64(&calls, 1)
+			calls.Add(1)
 			return 0, errors.New("db unavailable")
 		},
 	}
@@ -157,17 +157,17 @@ func TestOpsSystemLogSinkResumesAfterBackoffWindow(t *testing.T) {
 	defer sink.Stop()
 	pumpOpsSystemLogEvents(t, sink)
 
-	if !waitForOpsSystemLogCondition(t, 3*time.Second, func() bool { return atomic.LoadInt64(&calls) >= 3 }) {
-		t.Fatalf("sink did not resume flushing after backoff, calls=%d", atomic.LoadInt64(&calls))
+	if !waitForOpsSystemLogCondition(t, 3*time.Second, func() bool { return calls.Load() >= 3 }) {
+		t.Fatalf("sink did not resume flushing after backoff, calls=%d", calls.Load())
 	}
 }
 
 // 一次成功必须清空失败计数与抑制窗口，否则短暂抖动后写入速率无法恢复。
 func TestOpsSystemLogSinkSuccessClearsSuppression(t *testing.T) {
-	var calls int64
+	var calls atomic.Int64
 	repo := &opsRepoMock{
 		BatchInsertSystemLogsFn: func(_ context.Context, inputs []*OpsInsertSystemLogInput) (int64, error) {
-			if atomic.AddInt64(&calls, 1) == 1 {
+			if calls.Add(1) == 1 {
 				return 0, errors.New("db unavailable")
 			}
 			return int64(len(inputs)), nil
@@ -184,12 +184,12 @@ func TestOpsSystemLogSinkSuccessClearsSuppression(t *testing.T) {
 	pumpOpsSystemLogEvents(t, sink)
 
 	// 第 2 次调用（恢复后的首次成功）之后不应再有抑制：调用次数需要快速爬升。
-	if !waitForOpsSystemLogCondition(t, 3*time.Second, func() bool { return atomic.LoadInt64(&calls) >= 2 }) {
+	if !waitForOpsSystemLogCondition(t, 3*time.Second, func() bool { return calls.Load() >= 2 }) {
 		t.Fatalf("sink never retried after the first failure")
 	}
-	recovered := atomic.LoadInt64(&calls)
+	recovered := calls.Load()
 	time.Sleep(200 * time.Millisecond)
-	if got := atomic.LoadInt64(&calls) - recovered; got < 3 {
+	if got := calls.Load() - recovered; got < 3 {
 		t.Fatalf("calls after recovery = %d in 200ms, want >=3 (suppression not cleared)", got)
 	}
 	if sink.Health().WrittenCount == 0 {
@@ -199,10 +199,10 @@ func TestOpsSystemLogSinkSuccessClearsSuppression(t *testing.T) {
 
 // 健康路径不受影响：一直成功就永远不进入退避。
 func TestOpsSystemLogSinkHealthyPathNeverSuppressed(t *testing.T) {
-	var calls int64
+	var calls atomic.Int64
 	repo := &opsRepoMock{
 		BatchInsertSystemLogsFn: func(_ context.Context, inputs []*OpsInsertSystemLogInput) (int64, error) {
-			atomic.AddInt64(&calls, 1)
+			calls.Add(1)
 			return int64(len(inputs)), nil
 		},
 	}
@@ -216,8 +216,8 @@ func TestOpsSystemLogSinkHealthyPathNeverSuppressed(t *testing.T) {
 	defer sink.Stop()
 	pumpOpsSystemLogEvents(t, sink)
 
-	if !waitForOpsSystemLogCondition(t, 3*time.Second, func() bool { return atomic.LoadInt64(&calls) >= 10 }) {
-		t.Fatalf("healthy sink should keep flushing, calls=%d", atomic.LoadInt64(&calls))
+	if !waitForOpsSystemLogCondition(t, 3*time.Second, func() bool { return calls.Load() >= 10 }) {
+		t.Fatalf("healthy sink should keep flushing, calls=%d", calls.Load())
 	}
 	if got := sink.Health().DroppedCount; got != 0 {
 		t.Fatalf("healthy sink dropped_count = %d, want 0", got)

@@ -42,7 +42,7 @@ var (
 	integrationEntClient *dbent.Client
 	integrationRedis     *redisclient.Client
 
-	redisNamespaceSeq uint64
+	redisNamespaceSeq atomic.Uint64
 )
 
 func TestMain(m *testing.M) {
@@ -256,7 +256,7 @@ func testRedis(t *testing.T) *redisclient.Client {
 		"it:%s:%d:%d:",
 		sanitizeRedisNamespace(t.Name()),
 		time.Now().UnixNano(),
-		atomic.AddUint64(&redisNamespaceSeq, 1),
+		redisNamespaceSeq.Add(1),
 	)
 
 	opts := *integrationRedis.Options()

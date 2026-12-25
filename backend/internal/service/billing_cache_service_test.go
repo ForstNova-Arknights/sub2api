@@ -12,8 +12,8 @@ import (
 )
 
 type billingCacheWorkerStub struct {
-	balanceUpdates      int64
-	subscriptionUpdates int64
+	balanceUpdates      atomic.Int64
+	subscriptionUpdates atomic.Int64
 }
 
 func (b *billingCacheWorkerStub) GetUserBalance(ctx context.Context, userID int64) (float64, error) {
@@ -21,12 +21,12 @@ func (b *billingCacheWorkerStub) GetUserBalance(ctx context.Context, userID int6
 }
 
 func (b *billingCacheWorkerStub) SetUserBalance(ctx context.Context, userID int64, balance float64) error {
-	atomic.AddInt64(&b.balanceUpdates, 1)
+	b.balanceUpdates.Add(1)
 	return nil
 }
 
 func (b *billingCacheWorkerStub) DeductUserBalance(ctx context.Context, userID int64, amount float64) error {
-	atomic.AddInt64(&b.balanceUpdates, 1)
+	b.balanceUpdates.Add(1)
 	return nil
 }
 
@@ -39,12 +39,12 @@ func (b *billingCacheWorkerStub) GetSubscriptionCache(ctx context.Context, userI
 }
 
 func (b *billingCacheWorkerStub) SetSubscriptionCache(ctx context.Context, userID, groupID int64, data *SubscriptionCacheData) error {
-	atomic.AddInt64(&b.subscriptionUpdates, 1)
+	b.subscriptionUpdates.Add(1)
 	return nil
 }
 
 func (b *billingCacheWorkerStub) UpdateSubscriptionUsage(ctx context.Context, userID, groupID int64, cost float64) error {
-	atomic.AddInt64(&b.subscriptionUpdates, 1)
+	b.subscriptionUpdates.Add(1)
 	return nil
 }
 
@@ -110,11 +110,11 @@ func TestBillingCacheServiceQueueHighLoad(t *testing.T) {
 	svc.QueueUpdateSubscriptionUsage(1, 2, 1.5)
 
 	require.Eventually(t, func() bool {
-		return atomic.LoadInt64(&cache.balanceUpdates) > 0
+		return cache.balanceUpdates.Load() > 0
 	}, 2*time.Second, 10*time.Millisecond)
 
 	require.Eventually(t, func() bool {
-		return atomic.LoadInt64(&cache.subscriptionUpdates) > 0
+		return cache.subscriptionUpdates.Load() > 0
 	}, 2*time.Second, 10*time.Millisecond)
 }
 

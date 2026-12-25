@@ -115,7 +115,7 @@ func TestOpsSystemLogSink_WriteLogEvent_ShouldDropWhenQueueFull(t *testing.T) {
 	if got := len(sink.queue); got != 1 {
 		t.Fatalf("queue len = %d, want 1", got)
 	}
-	if dropped := atomic.LoadUint64(&sink.droppedCount); dropped != 1 {
+	if dropped := sink.droppedCount.Load(); dropped != 1 {
 		t.Fatalf("droppedCount = %d, want 1", dropped)
 	}
 }
@@ -125,10 +125,10 @@ func TestOpsSystemLogSink_Health(t *testing.T) {
 		queue: make(chan *logger.LogEvent, 10),
 	}
 	sink.lastError.Store("db timeout")
-	atomic.StoreUint64(&sink.droppedCount, 3)
-	atomic.StoreUint64(&sink.writeFailed, 2)
-	atomic.StoreUint64(&sink.writtenCount, 5)
-	atomic.StoreUint64(&sink.totalDelayNs, uint64(5000000)) // 5ms total -> avg 1ms
+	sink.droppedCount.Store(3)
+	sink.writeFailed.Store(2)
+	sink.writtenCount.Store(5)
+	sink.totalDelayNs.Store(uint64(5000000)) // 5ms total -> avg 1ms
 	sink.queue <- &logger.LogEvent{Level: "warn", Component: "app"}
 	sink.queue <- &logger.LogEvent{Level: "warn", Component: "app"}
 
@@ -272,15 +272,15 @@ func TestOpsSystemLogSink_FlushFailureUpdatesHealth(t *testing.T) {
 }
 
 func TestOpsSystemLogSink_StopFlushUsesActiveContextAndDrainsQueue(t *testing.T) {
-	var inserted int64
-	var canceledCtxCalls int64
+	var inserted atomic.Int64
+	var canceledCtxCalls atomic.Int64
 	repo := &opsRepoMock{
 		BatchInsertSystemLogsFn: func(ctx context.Context, inputs []*OpsInsertSystemLogInput) (int64, error) {
 			if err := ctx.Err(); err != nil {
-				atomic.AddInt64(&canceledCtxCalls, 1)
+				canceledCtxCalls.Add(1)
 				return 0, err
 			}
-			atomic.AddInt64(&inserted, int64(len(inputs)))
+			inserted.Add(int64(len(inputs)))
 			return int64(len(inputs)), nil
 		},
 	}
@@ -300,10 +300,10 @@ func TestOpsSystemLogSink_StopFlushUsesActiveContextAndDrainsQueue(t *testing.T)
 
 	sink.Stop()
 
-	if got := atomic.LoadInt64(&inserted); got != 1 {
+	if got := inserted.Load(); got != 1 {
 		t.Fatalf("inserted = %d, want 1", got)
 	}
-	if got := atomic.LoadInt64(&canceledCtxCalls); got != 0 {
+	if got := canceledCtxCalls.Load(); got != 0 {
 		t.Fatalf("canceled ctx calls = %d, want 0", got)
 	}
 	health := sink.Health()

@@ -1716,15 +1716,15 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 			return false
 		}
 	}
-	var lastReadAt int64
-	atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
+	var lastReadAt atomic.Int64
+	lastReadAt.Store(time.Now().UnixNano())
 	go func() {
 		defer close(events)
 		reader := newBoundedSSELineReader(resp.Body, s.cfg)
 		for {
 			line, err := reader.ReadLine()
 			if len(line) > 0 {
-				atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
+				lastReadAt.Store(time.Now().UnixNano())
 			}
 			if len(line) > 0 && !sendEvent(readEvent{line: line}) {
 				return
@@ -1801,7 +1801,7 @@ func (s *OpenAIGatewayService) handleOpenAIImagesOAuthStreamingResponse(
 				return usage, imageCount, imageOutputSizes, firstTokenMs, nil
 			}
 		case <-intervalCh:
-			lastRead := time.Unix(0, atomic.LoadInt64(&lastReadAt))
+			lastRead := time.Unix(0, lastReadAt.Load())
 			if time.Since(lastRead) < streamInterval {
 				continue
 			}

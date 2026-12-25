@@ -42,10 +42,10 @@ type OpsSystemLogSink struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	droppedCount      uint64
-	writeFailed       uint64
-	writtenCount      uint64
-	totalDelayNs      uint64
+	droppedCount      atomic.Uint64
+	writeFailed       atomic.Uint64
+	writtenCount      atomic.Uint64
+	totalDelayNs      atomic.Uint64
 	persistAccessLogs atomic.Bool
 
 	lastError atomic.Value
@@ -144,7 +144,7 @@ func (s *OpsSystemLogSink) WriteLogEvent(event *logger.LogEvent) {
 	select {
 	case s.queue <- event:
 	default:
-		atomic.AddUint64(&s.droppedCount, 1)
+		s.droppedCount.Add(1)
 	}
 }
 
@@ -203,7 +203,7 @@ func (s *OpsSystemLogSink) run() {
 		if now.Before(suppressedUntil) {
 			// 退避窗口内直接丢弃本批：日志是尽力而为的观测数据，继续攒批只会把
 			// 压力转移到内存，而每次重试都会再占用并取消一条池内连接。
-			atomic.AddUint64(&s.droppedCount, uint64(len(batch)))
+			s.droppedCount.Add(uint64(len(batch)))
 			batch = batch[:0]
 			return
 		}
@@ -214,7 +214,7 @@ func (s *OpsSystemLogSink) run() {
 			failures++
 			backoff := s.flushBackoffFor(failures)
 			suppressedUntil = time.Now().Add(backoff)
-			atomic.AddUint64(&s.writeFailed, uint64(len(batch)))
+			s.writeFailed.Add(uint64(len(batch)))
 			s.lastError.Store(err.Error())
 			// 每个退避窗口至多一条，避免数据库故障期间刷屏。
 			_, _ = fmt.Fprintf(os.Stderr, "time=%s level=WARN msg=\"ops system log sink flush failed\" err=%v batch=%d failures=%d backoff=%s\n",
@@ -223,8 +223,8 @@ func (s *OpsSystemLogSink) run() {
 		} else {
 			failures = 0
 			suppressedUntil = time.Time{}
-			atomic.AddUint64(&s.writtenCount, uint64(inserted))
-			atomic.AddUint64(&s.totalDelayNs, uint64(delay.Nanoseconds()))
+			s.writtenCount.Add(uint64(inserted))
+			s.totalDelayNs.Add(uint64(delay.Nanoseconds()))
 			s.lastError.Store("")
 		}
 		batch = batch[:0]
@@ -339,8 +339,8 @@ func (s *OpsSystemLogSink) Health() OpsSystemLogSinkHealth {
 	if s == nil {
 		return OpsSystemLogSinkHealth{}
 	}
-	written := atomic.LoadUint64(&s.writtenCount)
-	totalDelay := atomic.LoadUint64(&s.totalDelayNs)
+	written := s.writtenCount.Load()
+	totalDelay := s.totalDelayNs.Load()
 	var avgDelay uint64
 	if written > 0 {
 		avgDelay = (totalDelay / written) / uint64(time.Millisecond)
@@ -350,8 +350,8 @@ func (s *OpsSystemLogSink) Health() OpsSystemLogSinkHealth {
 	return OpsSystemLogSinkHealth{
 		QueueDepth:      int64(len(s.queue)),
 		QueueCapacity:   int64(cap(s.queue)),
-		DroppedCount:    atomic.LoadUint64(&s.droppedCount),
-		WriteFailed:     atomic.LoadUint64(&s.writeFailed),
+		DroppedCount:    s.droppedCount.Load(),
+		WriteFailed:     s.writeFailed.Load(),
 		WrittenCount:    written,
 		AvgWriteDelayMs: avgDelay,
 		LastError:       strings.TrimSpace(lastErr),
