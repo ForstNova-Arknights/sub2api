@@ -482,9 +482,17 @@ func (s *UpdateService) downloadFile(ctx context.Context, downloadURL, dest stri
 }
 
 func (s *UpdateService) getArchiveName() string {
-	osName := runtime.GOOS
-	arch := runtime.GOARCH
-	return fmt.Sprintf("%s_%s", osName, arch)
+	return fmt.Sprintf("%s_%s", runtime.GOOS, releaseArchiveArch(runtime.GOARCH))
+}
+
+// releaseArchiveArch maps Go's GOARCH value to the architecture slug used in
+// release archive names. The linux/arm build is published as GOARM=7, so its
+// archive is named linux_armv7 rather than linux_arm.
+func releaseArchiveArch(goarch string) string {
+	if goarch == "arm" {
+		return "armv7"
+	}
+	return goarch
 }
 
 // validateDownloadURL checks if the URL is from an allowed domain

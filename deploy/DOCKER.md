@@ -76,6 +76,7 @@ Docker restores existing containers after a host restart.
 
 - `linux/amd64`
 - `linux/arm64`
+- `linux/arm/v7` (armhf)
 
 ## Tags
 

@@ -48,14 +48,17 @@ class ReleaseMatrixTest(unittest.TestCase):
                 archive.write_bytes(b'fixture archive')
             metadata = {'version': '9.8.7', 'sha': 'a' * 40, 'target': target,
                         'archive': name, 'sha256': release.sha256(archive)}
-            (directory / f"manifest-{target['goos']}-{target['goarch']}.json").write_text(json.dumps(metadata))
+            (directory / f"manifest-{target['goos']}-{release.target_slug(target)}.json").write_text(json.dumps(metadata))
         return argparse.Namespace(input='release-input', version='9.8.7', sha='a' * 40, simple=simple, output='contexts')
 
     def test_full_and_simple_matrix_match_existing_targets(self):
         full = release.targets()
-        self.assertEqual(len(full), 5)
+        self.assertEqual(len(full), 6)
         self.assertNotIn({'goos': 'windows', 'goarch': 'arm64'}, full)
+        self.assertIn({'goos': 'linux', 'goarch': 'arm', 'goarm': '7'}, full)
         self.assertEqual(release.targets(True), [{'goos': 'linux', 'goarch': 'amd64'}])
+        self.assertEqual(release.archive_name('9.8.7', {'goos': 'linux', 'goarch': 'arm', 'goarm': '7'}),
+                         'sub2api_9.8.7_linux_armv7.tar.gz')
 
     def test_leaf_keeps_packaging_and_selects_only_one_target(self):
         original = release.config()
@@ -68,6 +71,14 @@ class ReleaseMatrixTest(unittest.TestCase):
         self.assertEqual(leaf['release'], original['release'])
         self.assertFalse(leaf['dockers'])
         self.assertIn('{{ .Env.RELEASE_DATE }}', '\n'.join(leaf['builds'][0]['ldflags']))
+
+    def test_leaf_keeps_goarm_for_armv7_target(self):
+        release.generate_config(argparse.Namespace(mode='build', simple=False, goos='linux', goarch='arm', goarm='7', output='leaf-arm.yaml'))
+        leaf = yaml.safe_load(Path('leaf-arm.yaml').read_text())
+        self.assertEqual(leaf['builds'][0]['goos'], ['linux'])
+        self.assertEqual(leaf['builds'][0]['goarch'], ['arm'])
+        self.assertEqual(leaf['builds'][0]['goarm'], ['7'])
+        self.assertEqual(leaf['builds'][0]['ignore'], [])
 
     def test_publication_config_has_no_compilation_or_docker_work(self):
         for simple in (False, True):
@@ -116,7 +127,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         Path('backend/resources').mkdir()
         Path('backend/resources/data').write_text('fixture')
         release.contexts(args)
-        for arch in ('amd64', 'arm64'):
+        for arch in ('amd64', 'arm64', 'armv7'):
             binary = Path('contexts') / arch / 'sub2api'
             self.assertEqual(binary.read_bytes(), b'fixture')
             self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
@@ -153,7 +164,7 @@ class ReleaseMatrixTest(unittest.TestCase):
         output = dict(line.split('=', 1) for line in Path('outputs').read_text().splitlines())
         self.assertEqual(output['dry_run'], 'true')
         self.assertEqual(output['owner_lower'], 'exampleowner')
-        self.assertEqual(len(json.loads(output['matrix'])['include']), 5)
+        self.assertEqual(len(json.loads(output['matrix'])['include']), 6)
 
     def test_docker_commands_do_not_publish_during_dry_run(self):
         fake_bin = Path('bin')
@@ -167,8 +178,10 @@ class ReleaseMatrixTest(unittest.TestCase):
                'DRY_RUN': 'true', 'SIMPLE_RELEASE': 'false', 'DOCKERHUB_USERNAME': 'skip'}
         subprocess.run(['bash', str(ROOT / '.github/release-tools/release-images.sh')], env=env, check=True)
         log = Path('docker.log').read_text()
-        self.assertEqual(log.count('buildx build'), 2)
+        self.assertEqual(log.count('buildx build'), 3)
         self.assertIn('linux/arm64', log)
+        self.assertIn('linux/arm/v7', log)
+        self.assertIn('.release-context/armv7/Dockerfile', log)
         self.assertNotIn('--push', log)
         self.assertNotIn('imagetools', log)
         self.assertNotIn('skip/sub2api', log)
@@ -191,7 +204,7 @@ class ReleaseMatrixTest(unittest.TestCase):
                 subprocess.run(['bash', str(ROOT / '.github/release-tools/release-images.sh')], env=env, check=True)
                 log = log_path.read_text()
                 self.assertIn('--push', log)
-                self.assertEqual(log.count('buildx build'), 1 if simple else 2)
+                self.assertEqual(log.count('buildx build'), 1 if simple else 3)
                 if simple:
                     self.assertNotIn('fixturehub', log)
                     self.assertNotIn('imagetools', log)
@@ -199,6 +212,8 @@ class ReleaseMatrixTest(unittest.TestCase):
                 else:
                     self.assertEqual(log.count('imagetools create'), 2)
                     self.assertIn('fixturehub/sub2api:9.8', log)
+                    self.assertIn('fixturehub/sub2api:9.8.7-armv7', log)
+                    self.assertIn('ghcr.io/exampleowner/sub2api:9.8.7-armv7', log)
                     self.assertIn('ghcr.io/exampleowner/sub2api:9', log)
 
 

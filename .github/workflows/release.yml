@@ -154,10 +154,10 @@ jobs:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: release-go-${{ runner.os }}-${{ runner.arch }}-${{ matrix.goos }}-${{ matrix.goarch }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}-${{ needs.prepare.outputs.sha }}
+          key: release-go-${{ runner.os }}-${{ runner.arch }}-${{ matrix.goos }}-${{ matrix.goarch }}-${{ matrix.goarm }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}-${{ needs.prepare.outputs.sha }}
           restore-keys: |
-            release-go-${{ runner.os }}-${{ runner.arch }}-${{ matrix.goos }}-${{ matrix.goarch }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}-
-            release-go-${{ runner.os }}-${{ runner.arch }}-${{ matrix.goos }}-${{ matrix.goarch }}-
+            release-go-${{ runner.os }}-${{ runner.arch }}-${{ matrix.goos }}-${{ matrix.goarch }}-${{ matrix.goarm }}-${{ hashFiles('backend/go.mod', 'backend/go.sum') }}-
+            release-go-${{ runner.os }}-${{ runner.arch }}-${{ matrix.goos }}-${{ matrix.goarch }}-${{ matrix.goarm }}-
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
@@ -166,7 +166,11 @@ jobs:
         env:
           TARGET_OS: ${{ matrix.goos }}
           TARGET_ARCH: ${{ matrix.goarch }}
-        run: python "$RUNNER_TEMP/release-tools/release_matrix.py" config build --goos "$TARGET_OS" --goarch "$TARGET_ARCH" --output "$RUNNER_TEMP/goreleaser.matrix.yaml"
+          TARGET_GOARM: ${{ matrix.goarm }}
+        run: |
+          args=(config build --goos "$TARGET_OS" --goarch "$TARGET_ARCH" --output "$RUNNER_TEMP/goreleaser.matrix.yaml")
+          if [[ -n "$TARGET_GOARM" ]]; then args+=(--goarm "$TARGET_GOARM"); fi
+          python "$RUNNER_TEMP/release-tools/release_matrix.py" "${args[@]}"
       - name: Build and archive without publishing
         uses: goreleaser/goreleaser-action@v7
         with:
@@ -182,11 +186,15 @@ jobs:
         env:
           TARGET_OS: ${{ matrix.goos }}
           TARGET_ARCH: ${{ matrix.goarch }}
+          TARGET_GOARM: ${{ matrix.goarm }}
           RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
-        run: python "$RUNNER_TEMP/release-tools/release_matrix.py" collect --version "$RELEASE_VERSION" --sha "$RELEASE_SHA" --goos "$TARGET_OS" --goarch "$TARGET_ARCH" --output matrix-output
+        run: |
+          args=(collect --version "$RELEASE_VERSION" --sha "$RELEASE_SHA" --goos "$TARGET_OS" --goarch "$TARGET_ARCH" --output matrix-output)
+          if [[ -n "$TARGET_GOARM" ]]; then args+=(--goarm "$TARGET_GOARM"); fi
+          python "$RUNNER_TEMP/release-tools/release_matrix.py" "${args[@]}"
       - uses: actions/upload-artifact@v7
         with:
-          name: release-binary-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: release-binary-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}
           path: matrix-output/
           if-no-files-found: error
           retention-days: 1
@@ -261,6 +269,14 @@ jobs:
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME || 'skip' }}
         run: bash "$RUNNER_TEMP/release-tools/release-images.sh"
+      - name: Upload dry-run ARMv7 OCI image
+        if: ${{ env.DRY_RUN == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: sub2api-armv7-oci-dry-run
+          path: ${{ runner.temp }}/sub2api-armv7.oci.tar
+          if-no-files-found: error
+          retention-days: 3
       - name: Get annotated tag notes
         id: tag_message
         run: |

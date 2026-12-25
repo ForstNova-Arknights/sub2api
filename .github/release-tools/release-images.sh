@@ -6,10 +6,12 @@ registries=("ghcr.io/${owner,,}/sub2api")
 if [[ ${SIMPLE_RELEASE:-false} != true && ${DOCKERHUB_USERNAME:-skip} != skip ]]; then
   registries+=("${DOCKERHUB_USERNAME}/sub2api")
 fi
-arches=(amd64 arm64)
+arches=(amd64 arm64 armv7)
 if [[ ${SIMPLE_RELEASE:-false} == true ]]; then arches=(amd64); fi
 for arch in "${arches[@]}"; do
-  args=(--platform "linux/$arch" --file ".release-context/$arch/Dockerfile"
+  platform=$arch
+  if [[ $arch == armv7 ]]; then platform=arm/v7; fi
+  args=(--platform "linux/$platform" --file ".release-context/$arch/Dockerfile"
     --label "org.opencontainers.image.version=$RELEASE_VERSION"
     --label "org.opencontainers.image.revision=$RELEASE_SHA"
     --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY")
@@ -33,6 +35,6 @@ if [[ ${DRY_RUN:-false} != true && ${SIMPLE_RELEASE:-false} != true ]]; then
     docker buildx imagetools create \
       --tag "$registry:$RELEASE_VERSION" --tag "$registry:latest" \
       --tag "$registry:$major.$minor" --tag "$registry:$major" \
-      "$registry:$RELEASE_VERSION-amd64" "$registry:$RELEASE_VERSION-arm64"
+      "$registry:$RELEASE_VERSION-amd64" "$registry:$RELEASE_VERSION-arm64" "$registry:$RELEASE_VERSION-armv7"
   done
 fi

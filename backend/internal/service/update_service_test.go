@@ -279,7 +279,7 @@ func TestUpdateServicePerformUpdateRejectsUnverifiedBinaryAndPreservesCurrent(t 
 	originalBytes := []byte("original-valid-binary")
 	require.NoError(t, os.WriteFile(exePath, originalBytes, 0o755))
 
-	archiveName := fmt.Sprintf("sub2api_0.2.0_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
+	archiveName := fmt.Sprintf("sub2api_0.2.0_%s_%s.tar.gz", runtime.GOOS, releaseArchiveArch(runtime.GOARCH))
 	badPayload := []byte("corrupted-or-wrong-arch-payload-that-is-not-a-valid-executable-at-all")
 	archiveBytes := buildTarGzWithBinary(t, "sub2api", badPayload)
 
@@ -321,7 +321,7 @@ func TestUpdateServicePerformUpdateAndImmediateRollbackUsesCanonicalExePath(t *t
 	exePath := filepath.Join(dir, "sub2api")
 	require.NoError(t, os.WriteFile(exePath, validExeBytes, 0o755))
 
-	archiveName := fmt.Sprintf("sub2api_0.2.0_%s_%s.zip", runtime.GOOS, runtime.GOARCH)
+	archiveName := fmt.Sprintf("sub2api_0.2.0_%s_%s.zip", runtime.GOOS, releaseArchiveArch(runtime.GOARCH))
 	archiveBytes := buildZipWithBinary(t, "sub2api", validExeBytes)
 
 	gh := &downloadableGitHubClientStub{
@@ -359,4 +359,12 @@ func TestUpdateServicePerformUpdateAndImmediateRollbackUsesCanonicalExePath(t *t
 	require.NoError(t, err)
 	_, err = os.Stat(exePath + ".backup")
 	require.True(t, os.IsNotExist(err))
+}
+
+func TestUpdateServiceReleaseArchiveArchMapsArmv7(t *testing.T) {
+	require.Equal(t, "armv7", releaseArchiveArch("arm"))
+	require.Equal(t, "arm64", releaseArchiveArch("arm64"))
+	require.Equal(t, "amd64", releaseArchiveArch("amd64"))
+	svc := &UpdateService{}
+	require.Equal(t, fmt.Sprintf("%s_%s", runtime.GOOS, releaseArchiveArch(runtime.GOARCH)), svc.getArchiveName())
 }

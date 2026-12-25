@@ -24,15 +24,26 @@ def config(simple=False):
     return yaml.safe_load((SIMPLE_CONFIG if simple else FULL_CONFIG).read_text())
 
 
+def target_slug(target):
+    arch = target['goarch']
+    if target.get('goarm'):
+        arch += f"v{target['goarm']}"
+    return arch
+
+
 def targets(simple=False):
     build = config()['builds'][0]
     result = []
     for goos, goarch in itertools.product(build['goos'], build['goarch']):
-        item = {'goos': goos, 'goarch': goarch}
-        if any(all(item.get(k) == v for k, v in rule.items()) for rule in build.get('ignore', [])):
-            continue
-        if not simple or item == {'goos': 'linux', 'goarch': 'amd64'}:
-            result.append(item)
+        goarms = build.get('goarm', [None]) if goarch == 'arm' else [None]
+        for goarm in goarms:
+            item = {'goos': goos, 'goarch': goarch}
+            if goarm is not None:
+                item['goarm'] = str(goarm)
+            if any(all(str(item.get(k)) == str(v) for k, v in rule.items()) for rule in build.get('ignore', [])):
+                continue
+            if not simple or item == {'goos': 'linux', 'goarch': 'amd64'}:
+                result.append(item)
     if not result:
         raise ValueError('empty release target matrix')
     return result
@@ -42,7 +53,7 @@ def archive_name(version, target):
     if not VERSION_RE.fullmatch(version) or target not in targets():
         raise ValueError('invalid release version or target')
     suffix = 'zip' if target['goos'] == 'windows' else 'tar.gz'
-    return f"sub2api_{version}_{target['goos']}_{target['goarch']}.{suffix}"
+    return f"sub2api_{version}_{target['goos']}_{target_slug(target)}.{suffix}"
 
 
 def sha256(path):
@@ -92,10 +103,16 @@ def generate_config(args):
     data['docker_manifests'] = []
     if args.mode == 'build':
         target = {'goos': args.goos, 'goarch': args.goarch}
+        if getattr(args, 'goarm', None):
+            target['goarm'] = str(args.goarm)
         if target not in targets():
             raise ValueError('unsupported build target')
         for build in data['builds']:
             build['goos'], build['goarch'], build['ignore'] = [args.goos], [args.goarch], []
+            if 'goarm' in target:
+                build['goarm'] = [target['goarm']]
+            else:
+                build.pop('goarm', None)
             build['ldflags'] = [re.sub(r'{{\s*\.Date\s*}}', '{{ .Env.RELEASE_DATE }}', flag)
                                 for flag in build.get('ldflags', [])]
     else:
@@ -115,6 +132,8 @@ def generate_config(args):
 
 def collect(args):
     target = {'goos': args.goos, 'goarch': args.goarch}
+    if getattr(args, 'goarm', None):
+        target['goarm'] = str(args.goarm)
     name = archive_name(args.version, target)
     source = Path('dist') / name
     checksums = {line.split()[1].lstrip('*'): line.split()[0] for line in Path('dist/checksums.txt').read_text().splitlines()}
@@ -125,7 +144,7 @@ def collect(args):
     output.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, output / name)
     manifest = {'sha': args.sha, 'version': args.version, 'target': target, 'archive': name, 'sha256': digest}
-    (output / f"manifest-{args.goos}-{args.goarch}.json").write_text(json.dumps(manifest) + '\n')
+    (output / f"manifest-{args.goos}-{target_slug(target)}.json").write_text(json.dumps(manifest) + '\n')
 
 
 def verify(args):
@@ -133,7 +152,7 @@ def verify(args):
     expected = set()
     for target in targets(args.simple):
         name = archive_name(args.version, target)
-        manifest_name = f"manifest-{target['goos']}-{target['goarch']}.json"
+        manifest_name = f"manifest-{target['goos']}-{target_slug(target)}.json"
         expected.update((name, manifest_name))
         manifest = json.loads((directory / manifest_name).read_text())
         if manifest != {'sha': args.sha, 'version': args.version, 'target': target,
@@ -148,7 +167,7 @@ def contexts(args):
     for target in targets(args.simple):
         if target['goos'] != 'linux':
             continue
-        dest = Path(args.output) / target['goarch']
+        dest = Path(args.output) / target_slug(target)
         dest.mkdir(parents=True, exist_ok=True)
         with tarfile.open(Path(args.input) / archive_name(args.version, target), 'r:gz') as archive:
             members = [member for member in archive.getmembers() if member.name in ('sub2api', './sub2api')]
@@ -176,12 +195,14 @@ def main():
     p.add_argument('mode', choices=['build', 'publish'])
     p.add_argument('--goos')
     p.add_argument('--goarch')
+    p.add_argument('--goarm')
     p.add_argument('--simple', action='store_true')
     p.add_argument('--output', required=True)
     p.set_defaults(run=generate_config)
     p = commands.add_parser('collect')
     for arg in ('version', 'sha', 'goos', 'goarch', 'output'):
         p.add_argument('--' + arg, required=True)
+    p.add_argument('--goarm')
     p.set_defaults(run=collect)
     for command, handler in [('verify', verify), ('contexts', contexts)]:
         p = commands.add_parser(command)
