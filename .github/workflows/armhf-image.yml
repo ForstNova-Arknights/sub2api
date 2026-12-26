@@ -1,0 +1,176 @@
+name: ARMhf Docker Image
+
+# Builds and publishes ONLY the linux/arm/v7 (armhf) container image.
+# The frontend assets and the Go server binary are compiled as part of the
+# image build; no other architecture images, release archives or GitHub
+# Releases are produced by this workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Git ref (branch, tag or SHA) to build the armhf image from'
+        required: true
+        default: 'armhf'
+        type: string
+      publish:
+        description: 'Push the image to GitHub Container Registry (false = build only)'
+        required: true
+        default: true
+        type: boolean
+
+concurrency:
+  group: armhf-image-${{ github.repository }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+        working-directory: frontend
+
+      - name: Build frontend assets
+        run: pnpm run build
+        working-directory: frontend
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: armhf-frontend-dist
+          path: backend/internal/web/dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  build-armhf-image:
+    needs: build-frontend
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: armhf-frontend-dist
+          path: backend/internal/web/dist/
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          check-latest: false
+          cache: false
+
+      - name: Build armhf server binary (linux/arm, GOARM=7)
+        id: binary
+        run: |
+          set -euo pipefail
+          go version
+          version=$(tr -d '[:space:]' < backend/cmd/server/VERSION)
+          sha=$(git rev-parse HEAD)
+          date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          context=.release-context/armv7
+          mkdir -p "$context/deploy" "$context/backend/resources"
+          (
+            cd backend
+            CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 \
+              go build -tags embed -trimpath \
+              -ldflags="-s -w -X main.Commit=$sha -X main.Date=$date -X main.BuildType=release" \
+              -o "../$context/sub2api" ./cmd/server
+          )
+          echo "Built $(file "$context/sub2api")"
+          go version -m "$context/sub2api" | sed -n '1,8p'
+          cp Dockerfile.goreleaser "$context/Dockerfile"
+          cp deploy/docker-entrypoint.sh "$context/deploy/docker-entrypoint.sh"
+          cp -R backend/resources/. "$context/backend/resources/"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        if: ${{ inputs.publish }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build (and push) the armhf image
+        env:
+          VERSION: ${{ steps.binary.outputs.version }}
+          SHA: ${{ steps.binary.outputs.sha }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/sub2api"
+          args=(--platform linux/arm/v7 --file .release-context/armv7/Dockerfile
+            --label "org.opencontainers.image.version=$VERSION"
+            --label "org.opencontainers.image.revision=$SHA"
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
+            --tag "$image:$VERSION-armv7" --tag "$image:armhf")
+          if [[ "$PUBLISH" == true ]]; then
+            args+=(--push)
+          else
+            args+=(--output "type=oci,dest=$RUNNER_TEMP/sub2api-armv7.oci.tar")
+          fi
+          docker buildx build "${args[@]}" .release-context/armv7
+
+      - name: Upload dry-run OCI image
+        if: ${{ !inputs.publish }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: sub2api-armv7-oci
+          path: ${{ runner.temp }}/sub2api-armv7.oci.tar
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Refresh multi-arch manifests with the updated armhf image
+        if: ${{ inputs.publish }}
+        env:
+          VERSION: ${{ steps.binary.outputs.version }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/sub2api"
+          # Only the armhf image was rebuilt. The amd64/arm64 images are left
+          # untouched; point the shared multi-arch tags at the new armhf digest.
+          for arch in amd64 arm64; do
+            if ! docker buildx imagetools inspect "$image:$VERSION-$arch" >/dev/null 2>&1; then
+              echo "::notice::Skipping multi-arch manifest refresh: $image:$VERSION-$arch does not exist"
+              exit 0
+            fi
+          done
+          major=${VERSION%%.*}
+          minor=${VERSION#*.}; minor=${minor%%.*}
+          docker buildx imagetools create \
+            --tag "$image:$VERSION" --tag "$image:latest" \
+            --tag "$image:$major.$minor" --tag "$image:$major" \
+            "$image:$VERSION-amd64" "$image:$VERSION-arm64" "$image:$VERSION-armv7"
+          docker buildx imagetools inspect "$image:$VERSION-armv7"
+          docker buildx imagetools inspect "$image:latest"
