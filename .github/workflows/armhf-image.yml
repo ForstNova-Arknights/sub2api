@@ -156,3 +156,4 @@ jobs:
             "$image:$VERSION-amd64" "$image:$VERSION-arm64" "$image:$VERSION-armv7"
           docker buildx imagetools inspect "$image:$VERSION-armv7"
           docker buildx imagetools inspect "$image:latest"
+# Actions re-enabled for fork: rebuild armhf image (2026-12-26)
