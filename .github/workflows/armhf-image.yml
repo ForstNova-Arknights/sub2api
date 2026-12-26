@@ -4,19 +4,20 @@ name: ARMhf Docker Image
 # The frontend assets and the Go server binary are compiled as part of the
 # image build; no other architecture images, release archives or GitHub
 # Releases are produced by this workflow.
+#
+# Runs automatically for pushes to the `armhf` branch that touch source code
+# (this file lives on that branch; it is intentionally not on `main`, which
+# tracks upstream). armv7 is the only target it ever builds.
 on:
-  workflow_dispatch:
-    inputs:
-      ref:
-        description: 'Git ref (branch, tag or SHA) to build the armhf image from'
-        required: true
-        default: 'armhf'
-        type: string
-      publish:
-        description: 'Push the image to GitHub Container Registry (false = build only)'
-        required: true
-        default: true
-        type: boolean
+  push:
+    branches:
+      - armhf
+    paths:
+      - '.github/workflows/armhf-image.yml'
+      - 'backend/**'
+      - 'frontend/**'
+      - 'Dockerfile.goreleaser'
+      - 'deploy/**'
 
 concurrency:
   group: armhf-image-${{ github.repository }}
@@ -31,8 +32,6 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.ref }}
 
       - uses: pnpm/action-setup@v6
         with:
@@ -68,9 +67,6 @@ jobs:
     steps:
       - name: Checkout source
         uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.ref }}
-          fetch-depth: 0
 
       - uses: actions/download-artifact@v8
         with:
@@ -115,44 +111,30 @@ jobs:
         uses: docker/setup-buildx-action@v3
 
       - name: Login to GitHub Container Registry
-        if: ${{ inputs.publish }}
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build (and push) the armhf image
+      - name: Build and push the armhf image
         env:
           VERSION: ${{ steps.binary.outputs.version }}
           SHA: ${{ steps.binary.outputs.sha }}
-          PUBLISH: ${{ inputs.publish }}
         run: |
           set -euo pipefail
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/sub2api"
-          args=(--platform linux/arm/v7 --file .release-context/armv7/Dockerfile
-            --label "org.opencontainers.image.version=$VERSION"
-            --label "org.opencontainers.image.revision=$SHA"
-            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY"
-            --tag "$image:$VERSION-armv7" --tag "$image:armhf")
-          if [[ "$PUBLISH" == true ]]; then
-            args+=(--push)
-          else
-            args+=(--output "type=oci,dest=$RUNNER_TEMP/sub2api-armv7.oci.tar")
-          fi
-          docker buildx build "${args[@]}" .release-context/armv7
-
-      - name: Upload dry-run OCI image
-        if: ${{ !inputs.publish }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: sub2api-armv7-oci
-          path: ${{ runner.temp }}/sub2api-armv7.oci.tar
-          if-no-files-found: error
-          retention-days: 3
+          docker buildx build --push \
+            --platform linux/arm/v7 \
+            --file .release-context/armv7/Dockerfile \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.revision=$SHA" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --tag "$image:$VERSION-armv7" \
+            --tag "$image:armhf" \
+            .release-context/armv7
 
       - name: Refresh multi-arch manifests with the updated armhf image
-        if: ${{ inputs.publish }}
         env:
           VERSION: ${{ steps.binary.outputs.version }}
         run: |
